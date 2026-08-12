@@ -89,10 +89,15 @@ extension HTTPRequest {
 }
 
 extension HTTPDecoder {
-    static func make(sharedRequestBufferSize: Int = 128, sharedRequestReplaySize: Int = 1024) -> HTTPDecoder {
+    static func make(
+        sharedRequestBufferSize: Int = 128,
+        sharedRequestReplaySize: Int = 1024,
+        maximumEagerRequestBodySize: Int? = nil
+    ) -> HTTPDecoder {
         HTTPDecoder(
             sharedRequestBufferSize: sharedRequestBufferSize,
-            sharedRequestReplaySize: sharedRequestReplaySize
+            sharedRequestReplaySize: sharedRequestReplaySize,
+            maximumEagerRequestBodySize: maximumEagerRequestBodySize
         )
     }
 }

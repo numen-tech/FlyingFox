@@ -216,7 +216,11 @@ public final actor HTTPServer {
     private func makeConnection(socket: AsyncSocket) -> HTTPConnection {
         HTTPConnection(
             socket: socket,
-            decoder: HTTPDecoder(sharedRequestBufferSize: config.sharedRequestBufferSize, sharedRequestReplaySize: config.sharedRequestReplaySize),
+            decoder: HTTPDecoder(
+                sharedRequestBufferSize: config.sharedRequestBufferSize,
+                sharedRequestReplaySize: config.sharedRequestReplaySize,
+                maximumEagerRequestBodySize: config.maximumEagerRequestBodySize
+            ),
             logger: config.logger
         )
     }
@@ -230,7 +234,11 @@ public final actor HTTPServer {
             for try await request in connection.requests {
                 logger.logRequest(request, on: connection)
                 let response = await handleRequest(request)
-                try await request.bodySequence.flushIfNeeded()
+                if response.shouldCloseConnection {
+                    await connection.complete()
+                } else {
+                    try await request.bodySequence.flushIfNeeded()
+                }
                 try await connection.sendResponse(response)
             }
         } catch {

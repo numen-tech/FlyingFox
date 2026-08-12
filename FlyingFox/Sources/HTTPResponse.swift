@@ -135,4 +135,13 @@ extension HTTPResponse {
     var shouldKeepAlive: Bool {
         headers[.connection]?.caseInsensitiveCompare("keep-alive") == .orderedSame
     }
+
+    var shouldCloseConnection: Bool {
+        (headers[.connection] ?? "")
+            .split(separator: ",")
+            .contains {
+                $0.trimmingCharacters(in: .whitespaces)
+                    .caseInsensitiveCompare("close") == .orderedSame
+            }
+    }
 }

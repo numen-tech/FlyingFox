@@ -211,6 +211,61 @@ struct HTTPDecoderTests {
     }
 
     @Test
+    func requestBody_ZeroEagerLimit_IsLazyAcrossReplayBoundaries() async throws {
+        let decoder = HTTPDecoder.make(
+            sharedRequestBufferSize: 4,
+            sharedRequestReplaySize: 8,
+            maximumEagerRequestBodySize: 0
+        )
+
+        for (length, canReplay) in [(0, true), (1, true), (4, true), (8, true), (9, false)] {
+            let request = try await decoder.decodeRequestFromString(
+                "POST / HTTP/1.1\r\nContent-Length: \(length)\r\n\r\n"
+            )
+
+            #expect(request.bodySequence.count == length)
+            #expect(request.bodySequence.canReplay == canReplay)
+        }
+
+        let request = try await decoder.decodeRequestFromString(
+            "POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\n12345"
+        )
+        #expect(try await request.bodySequence.collectAll() == [Data("1234".utf8), Data("5".utf8)])
+    }
+
+    @Test
+    func requestBody_NilEagerLimit_PreservesSharedBufferBoundary() async throws {
+        let decoder = HTTPDecoder.make(sharedRequestBufferSize: 4)
+
+        await #expect(throws: SocketError.self) {
+            _ = try await decoder.decodeRequestFromString(
+                "POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n"
+            )
+        }
+
+        let request = try await decoder.decodeRequestFromString(
+            "POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\n"
+        )
+        #expect(request.bodySequence.count == 5)
+    }
+
+    @Test
+    func responseBody_EagerLimit_IsUnaffectedByRequestLimit() async throws {
+        let decoder = HTTPDecoder.make(
+            sharedRequestBufferSize: 4,
+            maximumEagerRequestBodySize: 0
+        )
+
+        await #expect(throws: SocketError.self) {
+            _ = try await decoder.readBody(
+                from: AsyncBufferedEmptySequence(completeImmediately: true),
+                contentLength: "4",
+                transferEncoding: nil
+            )
+        }
+    }
+
+    @Test
     func invalidPathDecodes() {
         let comps = HTTPDecoder.make().readComponents(from: "")
         #expect(comps.path == "")

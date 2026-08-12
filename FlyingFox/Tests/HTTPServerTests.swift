@@ -292,6 +292,48 @@ actor HTTPServerTests {
         #expect(Self.isIMFFixdate(response.headers[.date]))
     }
 
+    @Test
+    func server_SendsCloseResponse_BeforeIncompleteRequestBodyArrives() async throws {
+        let server = HTTPServer(
+            config: HTTPServer.Configuration(
+                address: .inet(port: 0),
+                maximumEagerRequestBodySize: 0,
+                logger: .disabled
+            ),
+            handler: ClosureHTTPHandler { _ in
+                HTTPResponse(
+                    statusCode: .unauthorized,
+                    headers: HTTPHeaders([.connection: "keep-alive, ClOsE"])
+                )
+            }
+        )
+        let port = try await startServerWithPort(server)
+
+        let socket = try await AsyncSocket.connected(to: .inet(ip4: "127.0.0.1", port: port))
+        defer { try? socket.close() }
+
+        let request = [
+            "POST / HTTP/1.1",
+            "Host: localhost",
+            "Content-Length: 2",
+            "",
+            "a",
+        ].joined(separator: "\r\n")
+        try await socket.write(Data(request.utf8))
+
+        let response = try await withThrowingTimeout(seconds: 1) {
+            try await socket.readResponse()
+        }
+        #expect(response.statusCode == .unauthorized)
+        #expect(response.headers[.connection] == "keep-alive, ClOsE")
+
+        await #expect(throws: SocketError.disconnected) {
+            try await withThrowingTimeout(seconds: 1) {
+                _ = try await socket.read(atMost: 1)
+            }
+        }
+    }
+
     static func isIMFFixdate(_ value: String?) -> Bool {
         guard let value else { return false }
         let pattern = #"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$"#

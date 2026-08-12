@@ -36,6 +36,7 @@ struct HTTPDecoder {
 
     var sharedRequestBufferSize: Int
     var sharedRequestReplaySize: Int
+    var maximumEagerRequestBodySize: Int? = nil
 
     func decodeRequest(from bytes: some AsyncBufferedSequence<UInt8>) async throws -> HTTPRequest {
         let status = try await bytes.lines.takeNext()
@@ -53,7 +54,8 @@ struct HTTPDecoder {
         let body = try await readBody(
             from: bytes,
             contentLength: headers[.contentLength],
-            transferEncoding: headers[.transferEncoding]
+            transferEncoding: headers[.transferEncoding],
+            maximumEagerBodySize: maximumEagerRequestBodySize ?? sharedRequestBufferSize
         )
 
         return HTTPRequest(
@@ -140,6 +142,22 @@ struct HTTPDecoder {
         contentLength: String?,
         transferEncoding: String?
     ) async throws -> HTTPBodySequence {
+        // Response decoding and direct callers retain the legacy eager-body
+        // threshold. Only request decoding consults maximumEagerRequestBodySize.
+        try await readBody(
+            from: bytes,
+            contentLength: contentLength,
+            transferEncoding: transferEncoding,
+            maximumEagerBodySize: sharedRequestBufferSize
+        )
+    }
+
+    private func readBody(
+        from bytes: some AsyncBufferedSequence<UInt8>,
+        contentLength: String?,
+        transferEncoding: String?,
+        maximumEagerBodySize: Int
+    ) async throws -> HTTPBodySequence {
         guard sharedRequestBufferSize > 0 else {
             throw SocketError.disconnected
         }
@@ -175,7 +193,7 @@ struct HTTPDecoder {
             length = 0
         }
 
-        if length <= sharedRequestBufferSize {
+        if length <= maximumEagerBodySize {
             return try await HTTPBodySequence(data: readData(from: bytes, length: length), suggestedBufferSize: length)
         } else if length <= sharedRequestReplaySize {
             return HTTPBodySequence(shared: bytes, count: length, suggestedBufferSize: sharedRequestBufferSize)
