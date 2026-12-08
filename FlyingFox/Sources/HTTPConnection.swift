@@ -55,7 +55,12 @@ struct HTTPConnection: Sendable {
         let (peer, identifier) = HTTPConnection.makeIdentifier(from: socket.socket)
         self.hostname = identifier
         self.bytes = bytes
-        self.requests = HTTPRequestSequence(bytes: bytes, decoder: decoder, remoteAddress: peer)
+        self.requests = HTTPRequestSequence(
+            bytes: bytes,
+            decoder: decoder,
+            remoteAddress: peer,
+            socket: socket.socket
+        )
     }
 
     func complete() async {
@@ -138,10 +143,13 @@ actor HTTPRequestSequence<S: AsyncBufferedSequence & Sendable>: AsyncSequence, A
     private var isComplete: Bool
     private var task: Task<Element, any Error>?
 
-    init(bytes: S, decoder: HTTPDecoder, remoteAddress: Socket.Address?) {
+    private let socket: Socket?
+
+    init(bytes: S, decoder: HTTPDecoder, remoteAddress: Socket.Address?, socket: Socket? = nil) {
         self.bytes = bytes
         self.decoder = decoder
         self.remoteAddress = remoteAddress.map(HTTPRequest.Address.make)
+        self.socket = socket
         self.isComplete = false
     }
 
@@ -155,20 +163,41 @@ actor HTTPRequestSequence<S: AsyncBufferedSequence & Sendable>: AsyncSequence, A
     func next() async throws -> HTTPRequest? {
         guard !isComplete else { return nil }
 
+        let progress = RequestHeadProgress()
         do {
-            let task = Task { try await decoder.decodeRequest(from: bytes) }
+            let task = Task { [decoder, bytes] in try await decoder.decodeRequest(from: bytes, progress: progress) }
             self.task = task
             defer { self.task = nil }
+            let deadline = startHeaderDeadline(for: task, progress: progress)
+            defer { deadline?.cancel() }
             var request = try await task.getValue(cancelling: .whenParentIsCancelled)
             request.remoteAddress = remoteAddress
+            request.connectionSocket = socket
             if !request.shouldKeepAlive {
                 isComplete = true
             }
             return request
+        } catch where progress.hasExpired {
+            isComplete = true
+            throw HTTPDecoder.HeaderTimeoutError(receivedBytes: progress.hasStarted)
         } catch SocketError.disconnected, is SequenceTerminationError {
             return nil
         } catch {
             throw error
+        }
+    }
+
+    /// Cancels the decode when the request line and headers are not in within
+    /// `RequestHeaderLimits.timeout`; the body is not timed here.
+    private func startHeaderDeadline(
+        for task: Task<Element, any Error>,
+        progress: RequestHeadProgress
+    ) -> Task<Void, Never>? {
+        guard let timeout = decoder.requestHeaderLimits?.timeout else { return nil }
+        return Task {
+            try? await Task.sleep(nanoseconds: UInt64(Swift.max(timeout, 0) * 1_000_000_000))
+            guard !Task.isCancelled, progress.expireIfHeadIncomplete() else { return }
+            task.cancel()
         }
     }
 }

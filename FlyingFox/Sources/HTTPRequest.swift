@@ -29,6 +29,7 @@
 //  SOFTWARE.
 //
 
+import FlyingSocks
 import Foundation
 
 public struct HTTPRequest: Sendable {
@@ -41,6 +42,10 @@ public struct HTTPRequest: Sendable {
     public var headers: HTTPHeaders
     public var bodySequence: HTTPBodySequence
     public var remoteAddress: Address?
+    /// The accepted socket the request arrived on, set by `HTTPServer`: for socket
+    /// options and for watching the peer. The server owns it; a handler must not
+    /// close it or read from or write to it.
+    public var connectionSocket: Socket?
 
     @TaskLocal static var matchedRoute: HTTPRoute?
 
