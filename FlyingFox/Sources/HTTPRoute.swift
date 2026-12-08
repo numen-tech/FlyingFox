@@ -33,6 +33,10 @@ import Foundation
 
 public struct HTTPRoute: Sendable {
     public var methods: Set<HTTPMethod>
+    /// A route written without a method component (`"/fish"`, `"*"`) matches every
+    /// method token, extension methods (`PROPFIND`, `QUERY`) included, not only
+    /// the nine in `HTTPMethod.allMethods`.
+    public private(set) var matchesAnyMethod = false
     public var path: [Component]
     public var query: [QueryItem]
     public var headers: [HTTPHeader: Component]
@@ -121,6 +125,7 @@ public struct HTTPRoute: Sendable {
             headers: headers,
             body: body
         )
+        self.matchesAnyMethod = !Self.hasMethodComponent(string)
     }
 
     public struct QueryItem: Sendable, Equatable {
@@ -249,7 +254,7 @@ private extension HTTPRoute {
 #endif
 
     func patternMatch(method: HTTPMethod, path: String) -> Bool {
-        guard self.methods.contains(method) else {
+        guard matchesAnyMethod || self.methods.contains(method) else {
             return false
         }
         let nodes = path.split(separator: "/", omittingEmptySubsequences: true)
@@ -324,6 +329,11 @@ private extension HTTPRoute {
         
         let methods = methods(for: comps[0])
         return (methods: methods, path: String(comps[1]))
+    }
+
+    static func hasMethodComponent(_ target: String) -> Bool {
+        let comps = target.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+        return comps.count > 1 && !comps[0].hasPrefix("/") && !comps[0].split(separator: ",").isEmpty
     }
 
     static func methods(for target: any StringProtocol) -> Set<HTTPMethod> {
