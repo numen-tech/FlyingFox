@@ -51,6 +51,12 @@ public extension HTTPServer {
         /// Limits on the request line and header section, checked as they arrive.
         /// `nil` keeps the legacy unlimited reading.
         public var requestHeaderLimits: RequestHeaderLimits?
+        /// How a connection is closed once the server is done with it: the sending
+        /// half is shut down and what the client still sends is read and discarded
+        /// for a bounded time and size, so a response sent without reading the
+        /// request body (a `Connection: close` refusal) is not lost to a TCP reset.
+        /// `nil` closes the socket at once, as before.
+        public var lingeringClose: LingeringClose?
         /// Called with the listening socket after the server's own options are set
         /// and before it is bound, e.g. to scope it to one interface (`IP_BOUND_IF`).
         public var prepareListeningSocket: (@Sendable (Socket) throws -> Void)?
@@ -64,6 +70,7 @@ public extension HTTPServer {
                     logger: any Logging = HTTPServer.defaultLogger(),
                     maximumConnections: Int? = nil,
                     requestHeaderLimits: RequestHeaderLimits? = nil,
+                    lingeringClose: LingeringClose? = LingeringClose(),
                     prepareListeningSocket: (@Sendable (Socket) throws -> Void)? = nil) {
             self.address = address
             self.timeout = timeout
@@ -74,6 +81,7 @@ public extension HTTPServer {
             self.logger = logger
             self.maximumConnections = maximumConnections
             self.requestHeaderLimits = requestHeaderLimits
+            self.lingeringClose = lingeringClose
             self.prepareListeningSocket = prepareListeningSocket
         }
     }
@@ -95,6 +103,33 @@ public extension HTTPServer {
             self.maximumLineLength = maximumLineLength
             self.maximumCount = maximumCount
             self.timeout = timeout
+        }
+    }
+}
+
+public extension HTTPServer {
+
+    /// The bounds of a lingering close.
+    ///
+    /// Closing a socket that still has unread input in its receive buffer makes the
+    /// kernel send a TCP reset, and a client that receives the reset can lose the
+    /// response it has not read yet. A server that answers without reading the
+    /// request body (a refusal, `Connection: close`) therefore shuts down its
+    /// sending half, reads and discards input until the client closes its end, then
+    /// closes. A client that never finishes is cut off at `timeout` seconds in all,
+    /// or after `maximumBytes` discarded bytes, whichever comes first: the
+    /// connection is then closed as it would have been without lingering.
+    struct LingeringClose: Sendable, Equatable {
+        public var timeout: TimeInterval
+        public var maximumBytes: Int
+
+        /// The longest `timeout` honoured, one hour; a larger, non-finite or non-positive
+        /// timeout, or a `maximumBytes` of zero or less, closes at once.
+        public static let longestTimeout: TimeInterval = 3_600
+
+        public init(timeout: TimeInterval = 1, maximumBytes: Int = 1_048_576) {
+            self.timeout = timeout
+            self.maximumBytes = maximumBytes
         }
     }
 }

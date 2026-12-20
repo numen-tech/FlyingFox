@@ -189,6 +189,10 @@ extension Socket {
         Musl.close(fd)
     }
 
+    static func shutdownWrite(_ fd: Int32) -> Int32 {
+        Musl.shutdown(fd, Int32(SHUT_WR))
+    }
+
     static func unlink(_ addr: UnsafePointer<CChar>!) -> Int32 {
         Musl.unlink(addr)
     }

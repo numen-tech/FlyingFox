@@ -192,6 +192,10 @@ extension Socket {
         Android.close(fd)
     }
 
+    static func shutdownWrite(_ fd: Int32) -> Int32 {
+        Android.shutdown(fd, Int32(SHUT_WR))
+    }
+
     static func unlink(_ addr: UnsafePointer<CChar>!) -> Int32 {
         Android.unlink(addr)
     }
