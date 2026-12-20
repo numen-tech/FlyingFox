@@ -157,6 +157,14 @@ public final actor HTTPServer {
         #if canImport(Darwin)
         try socket.setValue(true, for: .noSIGPIPE)
         #endif
+        if let prepareListeningSocket = config.prepareListeningSocket {
+            do {
+                try prepareListeningSocket(socket)
+            } catch {
+                try? socket.close()
+                throw error
+            }
+        }
         try socket.bind(to: config.address)
         try socket.listen()
         logger.logListening(on: socket)
@@ -191,6 +199,7 @@ public final actor HTTPServer {
     private func listenForConnectionsDiscarding(on socket: AsyncSocket) async throws {
         try await withThrowingDiscardingTaskGroup { group in
             for try await socket in socket.sockets {
+                guard admitConnection(socket) else { continue }
                 group.addTask {
                     await self.handleConnection(self.makeConnection(socket: socket))
                 }
@@ -205,6 +214,7 @@ public final actor HTTPServer {
     private func listenForConnectionsFallback(on socket: AsyncSocket) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             for try await socket in socket.sockets {
+                guard admitConnection(socket) else { continue }
                 group.addTask {
                     await self.handleConnection(self.makeConnection(socket: socket))
                 }
@@ -213,13 +223,30 @@ public final actor HTTPServer {
         throw SocketError.disconnected
     }
 
+    /// Counts an accepted socket against `maximumConnections`, or closes it at once
+    /// when the server is at the limit.
+    private func admitConnection(_ socket: AsyncSocket) -> Bool {
+        if let maximum = config.maximumConnections, admittedConnections >= maximum {
+            logger.logError("connection refused: \(maximum) connections open")
+            try? socket.close()
+            return false
+        }
+        admittedConnections += 1
+        return true
+    }
+
+    /// Connections admitted and not yet closed, the ones whose task has not started
+    /// yet included.
+    private var admittedConnections = 0
+
     private func makeConnection(socket: AsyncSocket) -> HTTPConnection {
         HTTPConnection(
             socket: socket,
             decoder: HTTPDecoder(
                 sharedRequestBufferSize: config.sharedRequestBufferSize,
                 sharedRequestReplaySize: config.sharedRequestReplaySize,
-                maximumEagerRequestBodySize: config.maximumEagerRequestBodySize
+                maximumEagerRequestBodySize: config.maximumEagerRequestBodySize,
+                requestHeaderLimits: config.requestHeaderLimits
             ),
             logger: config.logger
         )
@@ -230,6 +257,7 @@ public final actor HTTPServer {
     private func handleConnection(_ connection: HTTPConnection) async {
         logger.logOpenConnection(connection)
         connections.insert(connection)
+        defer { admittedConnections -= 1 }
         do {
             for try await request in connection.requests {
                 logger.logRequest(request, on: connection)
@@ -240,6 +268,14 @@ public final actor HTTPServer {
                     try await request.bodySequence.flushIfNeeded()
                 }
                 try await connection.sendResponse(response)
+            }
+        } catch is HTTPDecoder.HeaderLimitError {
+            logger.logError(HTTPDecoder.HeaderLimitError(), on: connection)
+            try? await connection.sendResponse(Self.closingResponse(.requestHeaderFieldsTooLarge))
+        } catch let error as HTTPDecoder.HeaderTimeoutError {
+            logger.logError(error, on: connection)
+            if error.receivedBytes {
+                try? await connection.sendResponse(Self.closingResponse(.requestTimeout))
             }
         } catch {
             // TODO: send `400 Bad Request` on `HTTPDecoder.Error` before closing.
@@ -275,6 +311,10 @@ public final actor HTTPServer {
             logger.logError("handler error: \(error.localizedDescription)")
             return HTTPResponse(statusCode: .internalServerError)
         }
+    }
+
+    private static func closingResponse(_ status: HTTPStatusCode) -> HTTPResponse {
+        HTTPResponse(statusCode: status, headers: [.connection: "close"])
     }
 
     private static func makeRootHandler(to handler: (any HTTPHandler)?) -> RoutedHTTPHandler {

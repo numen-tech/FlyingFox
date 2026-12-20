@@ -132,6 +132,19 @@ struct HTTPRouteTests {
     }
 
     @Test
+    func methods_AssignedAfterInit_RestrictAnyMethodRoute() async {
+        var route = HTTPRoute("/fish")
+        #expect(route.matchesAnyMethod)
+        #expect(await route ~= HTTPRequest.make(method: "PROPFIND", path: "/fish"))
+
+        route.methods = [.GET]
+        #expect(route.matchesAnyMethod == false)
+        #expect(await route ~= HTTPRequest.make(method: .GET, path: "/fish"))
+        #expect(!(await route ~= HTTPRequest.make(method: .POST, path: "/fish")))
+        #expect(!(await route ~= HTTPRequest.make(method: "PROPFIND", path: "/fish")))
+    }
+
+    @Test
     func wildcard_MatchesPath() async {
         let route = HTTPRoute("/fish/*")
 

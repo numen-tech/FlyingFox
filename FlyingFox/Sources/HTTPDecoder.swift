@@ -37,9 +37,20 @@ struct HTTPDecoder {
     var sharedRequestBufferSize: Int
     var sharedRequestReplaySize: Int
     var maximumEagerRequestBodySize: Int? = nil
+    var requestHeaderLimits: HTTPServer.RequestHeaderLimits? = nil
 
     func decodeRequest(from bytes: some AsyncBufferedSequence<UInt8>) async throws -> HTTPRequest {
-        let status = try await bytes.lines.takeNext()
+        try await decodeRequest(from: bytes, progress: nil)
+    }
+
+    func decodeRequest(
+        from bytes: some AsyncBufferedSequence<UInt8>,
+        progress: RequestHeadProgress?
+    ) async throws -> HTTPRequest {
+        let (status, headers) = try await readRequestHead(from: bytes, progress: progress)
+        if let progress, !progress.markHeadComplete() {
+            throw CancellationError()
+        }
         let comps = status
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
@@ -50,10 +61,9 @@ struct HTTPDecoder {
         let method = HTTPMethod(String(comps[0]))
         let version = HTTPVersion(String(comps[2]))
         let target = makeTarget(from: comps[1])
-        let headers = try await readHeaders(from: bytes)
         let body = try await readBody(
             from: bytes,
-            contentLength: headers[.contentLength],
+            contentLength: try singleValue(of: .contentLength, in: headers),
             transferEncoding: headers[.transferEncoding],
             maximumEagerBodySize: maximumEagerRequestBodySize ?? sharedRequestBufferSize
         )
@@ -62,9 +72,84 @@ struct HTTPDecoder {
             method: method,
             version: version,
             target: target,
-            headers: HTTPHeaders(headers),
+            headers: headers,
             body: body
         )
+    }
+
+    /// The request line and every header field, each value kept (a repeated field
+    /// keeps all its values, e.g. two `Host` lines). With `requestHeaderLimits`,
+    /// a line or the field count over its limit throws `HeaderLimitError`.
+    func readRequestHead(
+        from bytes: some AsyncBufferedSequence<UInt8>,
+        progress: RequestHeadProgress?
+    ) async throws -> (requestLine: String, headers: HTTPHeaders) {
+        guard let limits = requestHeaderLimits else {
+            let status = try await bytes.lines.takeNext()
+            progress?.markStarted()
+            return (status, try await readHeaders(from: bytes))
+        }
+        var iterator = bytes.makeAsyncIterator()
+        guard let status = try await Self.readLine(
+            from: &iterator,
+            maximumLength: limits.maximumLineLength,
+            progress: progress
+        ) else {
+            throw SequenceTerminationError()
+        }
+        var headers = HTTPHeaders()
+        var count = 0
+        while let line = try await Self.readLine(
+            from: &iterator,
+            maximumLength: limits.maximumLineLength,
+            progress: progress
+        ), !line.isEmpty {
+            count += 1
+            guard count <= limits.maximumCount else {
+                throw HeaderLimitError()
+            }
+            if let (header, value) = readHeader(from: line) {
+                headers.addValue(value, for: header)
+            }
+        }
+        return (status, headers)
+    }
+
+    /// One line without its `\r\n` / `\n`, `nil` at the end of the stream.
+    private static func readLine<I: AsyncIteratorProtocol>(
+        from iterator: inout I,
+        maximumLength: Int,
+        progress: RequestHeadProgress?
+    ) async throws -> String? where I.Element == UInt8 {
+        var buffer = [UInt8]()
+        while let byte = try await iterator.next() {
+            progress?.markStarted()
+            if byte == UInt8(ascii: "\n") {
+                if buffer.last == UInt8(ascii: "\r") {
+                    buffer.removeLast()
+                }
+                guard let line = String(bytes: buffer, encoding: .utf8) else {
+                    throw AsyncSequenceError("Invalid String Conversion")
+                }
+                return line
+            }
+            buffer.append(byte)
+            guard buffer.count <= maximumLength else {
+                throw HeaderLimitError()
+            }
+        }
+        guard !buffer.isEmpty else { return nil }
+        throw SocketError.disconnected
+    }
+
+    /// The one value of a framing header. RFC 9112 §6.3 #5: differing repeated
+    /// `Content-Length` values are an unrecoverable framing error.
+    private func singleValue(of header: HTTPHeader, in headers: HTTPHeaders) throws -> String? {
+        let values = Set(headers.values(for: header))
+        guard values.count <= 1 else {
+            throw Error("Conflicting \(header.rawValue) values")
+        }
+        return values.first
     }
 
     func decodeResponse(from bytes: some AsyncBufferedSequence<UInt8>) async throws -> HTTPResponse {
@@ -89,7 +174,7 @@ struct HTTPDecoder {
         return HTTPResponse(
             version: version,
             statusCode: statusCode,
-            headers: HTTPHeaders(headers),
+            headers: headers,
             body: try await body.get()
         )
     }
@@ -129,12 +214,12 @@ struct HTTPDecoder {
         return (HTTPHeader(name), value)
     }
 
-    func readHeaders(from bytes: some AsyncBufferedSequence<UInt8>) async throws -> [HTTPHeader : String] {
+    func readHeaders(from bytes: some AsyncBufferedSequence<UInt8>) async throws -> HTTPHeaders {
         try await bytes
             .lines
             .prefix { $0 != "\r" && $0 != "" }
             .compactMap(readHeader)
-            .reduce(into: [HTTPHeader: String]()) { $0[$1.header] = $1.value }
+            .reduce(into: HTTPHeaders()) { $0.addValue($1.value, for: $1.header) }
     }
 
     func readBody(
@@ -224,6 +309,46 @@ extension HTTPDecoder {
 
         init(_ description: String) {
             self.errorDescription = description
+        }
+    }
+
+    /// A request line or header field over `RequestHeaderLimits` (answered 431).
+    struct HeaderLimitError: LocalizedError {
+        var errorDescription: String? { "Request header fields too large" }
+    }
+
+    /// The request line and headers did not arrive within `RequestHeaderLimits.timeout`
+    /// (answered 408 when part of the request had arrived).
+    struct HeaderTimeoutError: LocalizedError {
+        var receivedBytes: Bool
+        var errorDescription: String? { "Request header timeout" }
+    }
+}
+
+/// Whether any byte of a request head has arrived, and whether its deadline fired.
+final class RequestHeadProgress: Sendable {
+    private let state = Mutex((started: false, completed: false, expired: false))
+
+    var hasStarted: Bool { state.withLock { $0.started } }
+    var hasExpired: Bool { state.withLock { $0.expired } }
+
+    func markStarted() { state.withLock { $0.started = true } }
+
+    /// The head is in; `false` when its deadline fired first.
+    func markHeadComplete() -> Bool {
+        state.withLock {
+            guard !$0.expired else { return false }
+            $0.completed = true
+            return true
+        }
+    }
+
+    /// The deadline fired; `false` when the head was already in.
+    func expireIfHeadIncomplete() -> Bool {
+        state.withLock {
+            guard !$0.completed else { return false }
+            $0.expired = true
+            return true
         }
     }
 }
