@@ -181,6 +181,10 @@ extension Socket {
         Darwin.close(fd)
     }
 
+    static func shutdownWrite(_ fd: FileDescriptorType) -> Int32 {
+        Darwin.shutdown(fd, Int32(SHUT_WR))
+    }
+
     static func unlink(_ addr: UnsafePointer<CChar>!) -> Int32 {
         Darwin.unlink(addr)
     }

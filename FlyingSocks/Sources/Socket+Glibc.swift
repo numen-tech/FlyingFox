@@ -189,6 +189,10 @@ extension Socket {
         Glibc.close(fd)
     }
 
+    static func shutdownWrite(_ fd: Int32) -> Int32 {
+        Glibc.shutdown(fd, Int32(SHUT_WR))
+    }
+
     static func unlink(_ addr: UnsafePointer<CChar>!) -> Int32 {
         Glibc.unlink(addr)
     }

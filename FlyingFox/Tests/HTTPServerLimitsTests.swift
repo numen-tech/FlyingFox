@@ -72,6 +72,9 @@ struct HTTPServerLimitsTests {
         // The first connection still works; closing it frees its place.
         try await first.writeRequest(.make("/", headers: [.connection: "close"]))
         #expect(try await first.readResponse().statusCode == .ok)
+        // The server lingers on a closed connection until the client closes its end, and the
+        // connection keeps its place meanwhile.
+        try? first.close()
         #expect(try await statusOnceAdmitted(port) == .ok)
     }
 

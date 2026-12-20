@@ -497,6 +497,15 @@ public struct Socket: Sendable, Hashable {
             throw SocketError.makeFailed("Close")
         }
     }
+
+    /// Shuts down the sending half of the connection (`shutdown(SHUT_WR)`): once the
+    /// bytes already written are sent the peer reads end-of-stream, while this end can
+    /// still read what the peer sends.
+    public func shutdownWrite() throws {
+        if Socket.shutdownWrite(file.rawValue) == -1 {
+            throw SocketError.makeFailed("Shutdown")
+        }
+    }
 }
 
 public extension Socket {

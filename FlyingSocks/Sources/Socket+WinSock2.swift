@@ -294,6 +294,10 @@ extension Socket {
         WinSDK.closesocket(fd)
     }
 
+    static func shutdownWrite(_ fd: FileDescriptorType) -> Int32 {
+        WinSDK.shutdown(fd, SD_SEND)
+    }
+
     static func unlink(_ addr: UnsafePointer<CChar>!) -> Int32 {
         WinSDK.DeleteFileA(addr) ? 0 : -1
     }

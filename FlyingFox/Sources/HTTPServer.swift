@@ -284,7 +284,7 @@ public final actor HTTPServer {
             logger.logError(error, on: connection)
         }
         connections.remove(connection)
-        try? connection.close()
+        await connection.close(lingering: config.lingeringClose)
         logger.logCloseConnection(connection)
     }
 

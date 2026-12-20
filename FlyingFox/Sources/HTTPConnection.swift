@@ -114,6 +114,33 @@ struct HTTPConnection: Sendable {
         try socket.close()
     }
 
+    /// Closes the connection after a lingering close (`HTTPServer.LingeringClose`):
+    /// shuts down the sending half, then reads and discards the client's remaining
+    /// input until it closes, `linger.timeout` seconds pass or `linger.maximumBytes`
+    /// have been read, and closes the socket. With `nil`, or when the task is
+    /// cancelled (the server is stopping), the socket is closed at once.
+    func close(lingering linger: HTTPServer.LingeringClose?) async {
+        defer { try? close() }
+        // A bound that is not a positive, representable time or size closes at once.
+        guard let linger, !Task.isCancelled,
+              linger.timeout.isFinite, linger.timeout > 0, linger.timeout <= HTTPServer.LingeringClose.longestTimeout,
+              linger.maximumBytes > 0 else { return }
+        let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(linger.timeout * 1_000_000_000)
+        // Fails when the peer has already gone; reading then ends at once.
+        try? socket.socket.shutdownWrite()
+        let socket = self.socket
+        try? await withThrowingTimeout(seconds: linger.timeout) {
+            var discarded = 0
+            // A read that has data does not suspend, so the clock is checked here as well as
+            // by the timeout's cancellation.
+            while discarded < linger.maximumBytes, DispatchTime.now().uptimeNanoseconds < deadline {
+                // A read ends with `disconnected` at end-of-stream or a reset, and with a
+                // cancellation error at the deadline.
+                discarded += try await socket.read(atMost: min(4_096, linger.maximumBytes - discarded)).count
+            }
+        }
+    }
+
     struct Error: LocalizedError {
         var errorDescription: String?
 
