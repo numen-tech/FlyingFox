@@ -69,6 +69,19 @@ struct HTTPEncoderTests {
     }
 
     @Test
+    func headerLines_ReplaceEveryContentLength() {
+        // A decoded request may hold Content-Length more than once (identical values
+        // are accepted). Re-encoding with a new body must not leave a stale one behind.
+        var request = HTTPRequest.make(body: Data([0x01, 0x02]))
+        request.headers.setValues(["2", "2"], for: .contentLength)
+        request.setBodyData(Data([0x01, 0x02, 0x03, 0x04]))
+
+        let lengths = HTTPEncoder.makeHeaderLines(from: request)
+            .filter { $0.hasPrefix("Content-Length:") }
+        #expect(lengths == ["Content-Length: 4"])
+    }
+
+    @Test
     func headerLines_IncludeSuppliedHeaders() {
         let lines = HTTPEncoder
             .makeHeaderLines(from: .make(headers: [

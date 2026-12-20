@@ -92,7 +92,9 @@ struct HTTPEncoder {
                       request.version.rawValue].joined(separator: " ")
 
         var httpHeaders = request.headers
-        httpHeaders[.contentLength] = String(request.bodySequence.count ?? 0)
+        // Every stored Content-Length is replaced: a decoded request may hold the field
+        // more than once, and the subscript would leave the later, stale values behind.
+        httpHeaders.setValues([String(request.bodySequence.count ?? 0)], for: .contentLength)
         let headers = httpHeaders.map { "\($0.key.rawValue): \($0.value)" }
 
         return [status] + headers + ["\r\n"]

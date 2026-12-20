@@ -32,10 +32,14 @@
 import Foundation
 
 public struct HTTPRoute: Sendable {
-    public var methods: Set<HTTPMethod>
+    public var methods: Set<HTTPMethod> {
+        // An explicit set of methods is a restriction: it ends the any-method state.
+        didSet { matchesAnyMethod = false }
+    }
     /// A route written without a method component (`"/fish"`, `"*"`) matches every
     /// method token, extension methods (`PROPFIND`, `QUERY`) included, not only
-    /// the nine in `HTTPMethod.allMethods`.
+    /// the nine in `HTTPMethod.allMethods`. Assigning `methods` afterwards restricts
+    /// the route to those methods.
     public private(set) var matchesAnyMethod = false
     public var path: [Component]
     public var query: [QueryItem]
